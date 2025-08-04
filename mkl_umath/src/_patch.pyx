@@ -35,6 +35,49 @@ from libc.stdlib cimport malloc, free
 
 cnp.import_umath()
 
+VML_TRANSCEDENTAL_THRESHOLD = 8192
+
+def unary_param(func):
+    def wrapper(*args, **kwargs):
+        x = args[0] if len(args) > 0 else None
+        out = kwargs.get("out", args[1] if len(args) > 1 else None)
+
+        x = np.asarray(x)
+        contig_x = x.flags["C_CONTIGUOUS"] or x.flags["F_CONTIGUOUS"]
+        contig_out = out.flags["C_CONTIGUOUS"] or out.flags["F_CONTIGUOUS"] if out is not None else True
+        no_overlap = not np.may_share_memory(x, out) if out is not None else True
+
+        large_array = x.size > VML_TRANSCEDENTAL_THRESHOLD
+        use_mkl = contig_x and contig_out and no_overlap and large_array
+
+        if use_mkl:
+            return getattr(mu, func)  # (*args, **kwargs)
+        else:
+            return getattr(np, func)  # (*args, **kwargs)
+    return wrapper
+
+
+def binary_param(func):
+    def wrapper(*args, **kwargs):
+        x1 = args[0] if len(args) > 0 else None
+        x2 = args[1] if len(args) > 1 else None
+        out = kwargs.get("out", args[2] if len(args) > 2 else None)
+
+        x1 = np.asarray(x1)
+        x2 = np.asarray(x2)
+        contig_x1 = x1.flags["C_CONTIGUOUS"] or x1.flags["F_CONTIGUOUS"]
+        contig_x2 = x2.flags["C_CONTIGUOUS"] or x2.flags["F_CONTIGUOUS"]
+        contig_out = out.flags["C_CONTIGUOUS"] or out.flags["F_CONTIGUOUS"] if out is not None else True
+        no_overlap = not np.may_share_memory(x1, out) and not np.may_share_memory(x2, out) if out is not None else True
+
+        large_array = x1.size > VML_TRANSCEDENTAL_THRESHOLD
+        use_mkl = contig_x1 and contig_x2 and contig_out and no_overlap and large_array
+
+        if use_mkl:
+            return getattr(mu, func)  # (*args, **kwargs)
+        else:
+            return getattr(np, func)  # (*args, **kwargs)
+    return wrapper
 
 ctypedef struct function_info:
     cnp.PyUFuncGenericFunction original_function
@@ -64,7 +107,13 @@ cdef class patch:
 
         func_number = 0
         for umath in umaths:
-            patch_umath = getattr(mu, umath)
+            nin = getattr(mu, umath).nin
+            if nin ==2:
+                patch_umath = binary_param(umath)
+            else:
+                assert nin == 1
+                patch_umath = unary_param(umath)
+
             c_patch_umath = <cnp.ufunc>patch_umath
             c_orig_umath = <cnp.ufunc>getattr(np, umath)
             nargs = c_patch_umath.nargs
@@ -160,6 +209,7 @@ def use_in_numpy():
     # False
     
     """
+    print("HELLO")
     if not _is_tls_initialized():
         _initialize_tls()
     _tls.patch.do_patch()
